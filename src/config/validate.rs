@@ -496,8 +496,8 @@ pub fn read_ca_cert(path: &str) -> Result<Vec<u8>, ValidationError> {
 #[cfg(test)]
 mod tests {
     use super::super::schema::{
-        BlockConfig, Config, ConnectionConfig, DataType, DeviceConfig, Function, GatewayConfig,
-        MqttConfig, Parity, PointConfig, WordOrder,
+        BlockConfig, Compression, Config, ConnectionConfig, DataType, DeviceConfig, Function,
+        GatewayConfig, MqttConfig, Parity, PointConfig, WordOrder,
     };
     use super::*;
 
@@ -553,6 +553,7 @@ mod tests {
                 qos: 1,
                 keep_alive_secs: 30,
                 topic_template: "telemetry/{device}".to_string(),
+                compression: Compression::None,
                 ca_cert_pem: Vec::new(),
             },
             connections: vec![ConnectionConfig {

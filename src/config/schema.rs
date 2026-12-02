@@ -50,6 +50,8 @@ pub struct MqttConfig {
     pub qos: u8,
     pub keep_alive_secs: u64,
     pub topic_template: String,
+    #[serde(default)]
+    pub compression: Compression,
     /// Contents of `ca_cert_path`, read and checked once by
     /// `config::load` (§5). The TLS trust store is built from these exact
     /// bytes, so the file is never read a second time.
@@ -59,6 +61,21 @@ pub struct MqttConfig {
 
 fn default_qos() -> u8 {
     1
+}
+
+/// Compression applied to the SenML JSON telemetry payload before it is
+/// published. Status messages ("online"/"offline") are never compressed.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Compression {
+    /// Plain SenML JSON.
+    #[default]
+    None,
+    /// gzip container (RFC 1952).
+    Gzip,
+    /// zlib-wrapped DEFLATE stream (RFC 1950), as used by HTTP
+    /// `Content-Encoding: deflate`.
+    Deflate,
 }
 
 // No `deny_unknown_fields` here: serde doesn't support it next to
@@ -334,11 +351,32 @@ inter_frame_delay_ms = 10
 "#;
 
     #[test]
+    fn compression_parses_known_values_and_rejects_others() {
+        let with = |value: &str| {
+            FULL_EXAMPLE.replace(
+                "topic_template = \"telemetry/{device}\"\n",
+                &format!("topic_template = \"telemetry/{{device}}\"\ncompression = \"{value}\"\n"),
+            )
+        };
+        for (value, expected) in [
+            ("none", Compression::None),
+            ("gzip", Compression::Gzip),
+            ("deflate", Compression::Deflate),
+        ] {
+            let config: Config = toml::from_str(&with(value)).unwrap();
+            assert_eq!(config.mqtt.compression, expected, "{value}");
+        }
+        assert!(toml::from_str::<Config>(&with("brotli")).is_err());
+        assert!(toml::from_str::<Config>(&with("GZIP")).is_err());
+    }
+
+    #[test]
     fn full_example_deserializes() {
         let config: Config = toml::from_str(FULL_EXAMPLE).expect("valid example must parse");
 
         assert_eq!(config.gateway.id, "gw-router1");
         assert_eq!(config.mqtt.qos, 1);
+        assert_eq!(config.mqtt.compression, Compression::None, "default");
         assert_eq!(config.connections.len(), 2);
 
         let tcp = &config.connections[0];

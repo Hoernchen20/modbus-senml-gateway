@@ -9,7 +9,7 @@ use std::time::Duration;
 use common::mqtt::{
     generate_certs, start_broker, Observer, Proxy, TestBroker, TestCerts, PASSWORD, USERNAME,
 };
-use modbus_senml_gateway::config::schema::{GatewayConfig, MqttConfig};
+use modbus_senml_gateway::config::schema::{Compression, GatewayConfig, MqttConfig};
 use modbus_senml_gateway::mqtt::{build_mqtt_options, run_publisher};
 use modbus_senml_gateway::senml::encode_senml;
 use modbus_senml_gateway::status::{StatusEvent, StatusReporter, STATUS_CHANNEL_CAPACITY};
@@ -47,6 +47,7 @@ fn mqtt_config(certs: &TestCerts, port: u16) -> MqttConfig {
         qos: 1,
         keep_alive_secs: 30,
         topic_template: "telemetry/{device}".to_string(),
+        compression: Compression::None,
         ca_cert_pem: std::fs::read(&certs.ca_path).unwrap(),
     }
 }
@@ -92,7 +93,17 @@ impl Harness {
 /// Starts a publisher connected to `port`: the broker's TLS port directly,
 /// or a proxy in front of it.
 async fn start(certs: &TestCerts, broker: TestBroker, port: u16) -> Harness {
-    let mqtt = mqtt_config(certs, port);
+    start_with(certs, broker, port, Compression::None).await
+}
+
+async fn start_with(
+    certs: &TestCerts,
+    broker: TestBroker,
+    port: u16,
+    compression: Compression,
+) -> Harness {
+    let mut mqtt = mqtt_config(certs, port);
+    mqtt.compression = compression;
     let options = build_mqtt_options(&mqtt, GATEWAY_ID, PASSWORD.to_string()).unwrap();
     let (tx, rx) = mpsc::channel(16);
     let (status_tx, status) = mpsc::channel(STATUS_CHANNEL_CAPACITY);
@@ -127,6 +138,30 @@ async fn publishes_senml_pack_to_device_topic_over_tls() {
     let msg = observer.expect("telemetry/meter1", TIMEOUT).await;
     assert_eq!(msg.payload, encode_senml(&sent, PREFIX));
     assert!(!msg.retain, "telemetry must not be retained");
+}
+
+#[tokio::test]
+async fn gzip_compresses_telemetry_but_not_status() {
+    use std::io::Read;
+
+    let certs = generate_certs();
+    let broker = start_broker(&certs);
+    let mut observer = Observer::start(&broker).await;
+    let port = broker.tls_port;
+    let h = start_with(&certs, broker, port, Compression::Gzip).await;
+
+    let online = observer.expect(STATUS, TIMEOUT).await;
+    assert_eq!(online.payload, b"online", "status stays plain text");
+
+    let sent = batch("meter1", 231.4);
+    h.tx.send(sent.clone()).await.unwrap();
+
+    let msg = observer.expect("telemetry/meter1", TIMEOUT).await;
+    let mut json = Vec::new();
+    flate2::read::GzDecoder::new(&msg.payload[..])
+        .read_to_end(&mut json)
+        .expect("payload must be gzip");
+    assert_eq!(json, encode_senml(&sent, PREFIX));
 }
 
 #[tokio::test]

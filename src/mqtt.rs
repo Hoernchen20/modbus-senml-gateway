@@ -1,4 +1,7 @@
+use std::io::Write;
 use std::time::Duration;
+
+use flate2::write::{GzEncoder, ZlibEncoder};
 
 use rumqttc::{
     AsyncClient, ClientError, Event, EventLoop, LastWill, MqttOptions, Outgoing, Packet, QoS,
@@ -9,7 +12,7 @@ use tokio::sync::mpsc;
 use tokio::task::AbortHandle;
 use tracing::{debug, error, info, warn};
 
-use crate::config::schema::{GatewayConfig, MqttConfig};
+use crate::config::schema::{Compression, GatewayConfig, MqttConfig};
 use crate::senml::encode_senml;
 use crate::status::{StatusEvent, StatusReporter};
 use crate::types::AggregatedBatch;
@@ -46,6 +49,26 @@ pub fn status_topic(gateway_id: &str) -> String {
 /// substituted.
 pub fn batch_topic(topic_template: &str, device_id: &str) -> String {
     topic_template.replace("{device}", device_id)
+}
+
+/// Applies `mqtt.compression` to an encoded SenML pack.
+pub fn compress_payload(payload: Vec<u8>, compression: Compression) -> Vec<u8> {
+    // Writing into a Vec can't fail, so neither can the encoders.
+    const IN_MEMORY: &str = "compressing into memory cannot fail";
+    let level = flate2::Compression::default();
+    match compression {
+        Compression::None => payload,
+        Compression::Gzip => {
+            let mut encoder = GzEncoder::new(Vec::new(), level);
+            encoder.write_all(&payload).expect(IN_MEMORY);
+            encoder.finish().expect(IN_MEMORY)
+        }
+        Compression::Deflate => {
+            let mut encoder = ZlibEncoder::new(Vec::new(), level);
+            encoder.write_all(&payload).expect(IN_MEMORY);
+            encoder.finish().expect(IN_MEMORY)
+        }
+    }
 }
 
 pub fn qos(value: u8) -> Result<QoS, MqttSetupError> {
@@ -139,7 +162,10 @@ pub async fn run_publisher(
 
     while let Some(batch) = rx.recv().await {
         let topic = batch_topic(&mqtt.topic_template, &batch.device_id);
-        let payload = encode_senml(&batch, &gateway.base_name_prefix);
+        let payload = compress_payload(
+            encode_senml(&batch, &gateway.base_name_prefix),
+            mqtt.compression,
+        );
         // try_publish, not publish().await: a full queue must drop this
         // batch rather than stall the aggregator behind a dead broker.
         match client.try_publish(topic, qos, false, payload) {
@@ -242,6 +268,7 @@ mod tests {
             qos: 1,
             keep_alive_secs: 30,
             topic_template: "telemetry/{device}".to_string(),
+            compression: Compression::None,
             ca_cert_pem: b"ca bytes from config::load".to_vec(),
         }
     }
@@ -322,6 +349,38 @@ mod tests {
             read_password(&cfg),
             Err(MqttSetupError::PasswordMissing { var }) if var == "MODBUS_GW_TEST_UNSET_PASSWORD_VAR"
         ));
+    }
+
+    #[test]
+    fn compression_none_passes_payload_through() {
+        let json = br#"[{"n":"v","v":1}]"#.to_vec();
+        assert_eq!(compress_payload(json.clone(), Compression::None), json);
+    }
+
+    #[test]
+    fn gzip_payload_round_trips() {
+        use std::io::Read;
+        let json = br#"[{"bn":"urn:dev:gw:meter1:","n":"v","v":1}]"#.to_vec();
+        let compressed = compress_payload(json.clone(), Compression::Gzip);
+        assert_eq!(&compressed[..2], &[0x1f, 0x8b], "gzip magic");
+        let mut out = Vec::new();
+        flate2::read::GzDecoder::new(&compressed[..])
+            .read_to_end(&mut out)
+            .unwrap();
+        assert_eq!(out, json);
+    }
+
+    #[test]
+    fn deflate_payload_is_zlib_and_round_trips() {
+        use std::io::Read;
+        let json = br#"[{"bn":"urn:dev:gw:meter1:","n":"v","v":1}]"#.to_vec();
+        let compressed = compress_payload(json.clone(), Compression::Deflate);
+        assert_eq!(compressed[0], 0x78, "zlib header");
+        let mut out = Vec::new();
+        flate2::read::ZlibDecoder::new(&compressed[..])
+            .read_to_end(&mut out)
+            .unwrap();
+        assert_eq!(out, json);
     }
 
     #[test]
