@@ -145,6 +145,25 @@ Log messages are sent directly to syslog through `/dev/log` with facility
 `gateway.log_level`. If syslog is not available yet at startup, messages go
 to stderr until it is.
 
+| `log_level` | Shows |
+|-------------|-------|
+| `info`      | Normal operation: connects, disconnects, problems. |
+| `debug`     | Additionally every Modbus readout (see below). |
+| `trace`     | Additionally the internal logs of the libraries (tokio-modbus, rumqttc, rustls, tokio): every Modbus request, MQTT packet handling, TLS and network I/O. Very noisy. |
+
+Below `trace`, library logs are capped at `info`, so `debug` shows only the
+gateway's own messages. With `debug`, each block read and each decoded point
+is logged:
+
+```text
+block read connection=meter-tcp1 device=meter1 function=Holding start=0 count=2 registers=0x4367 0x6666
+point decoded connection=meter-tcp1 device=meter1 point=voltage_l1 registers=0x4367 0x6666 raw=231.39999389648438 value=231.39999389648438
+```
+
+`registers` are the raw register values in hex, in the order received,
+`raw` is the value decoded per `data_type` and `word_order`, and `value` is
+the final value after `scale` and `absolute`.
+
 ## How to build
 
 ```sh

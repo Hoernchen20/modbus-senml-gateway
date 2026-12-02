@@ -7,10 +7,10 @@ use tokio::time::{self, MissedTickBehavior};
 use tokio_modbus::client::{self, Context, Reader};
 use tokio_modbus::prelude::SlaveContext;
 use tokio_modbus::{ExceptionCode, Slave};
-use tracing::{info, warn};
+use tracing::{debug, info, warn};
 
 use crate::config::schema::{BlockConfig, ConnectionConfig, Function, Parity, Transport};
-use crate::modbus::decode::decode;
+use crate::modbus::decode::{decode, HexWords};
 use crate::status::{StatusEvent, StatusReporter};
 use crate::types::{PointId, PollerMsg, Reading};
 
@@ -240,10 +240,29 @@ pub async fn run_connection(
                             // connect: a peer that accepts and immediately
                             // drops would otherwise reconnect at min backoff forever.
                             backoff.reset();
-                            for (point, value) in decode(block, &words) {
+                            debug!(
+                                connection = %cfg.id,
+                                device = %device.id,
+                                function = ?block.function,
+                                start = block.start,
+                                count = block.count,
+                                registers = %HexWords(&words),
+                                "block read"
+                            );
+                            for point in decode(block, &words) {
+                                debug!(
+                                    connection = %cfg.id,
+                                    device = %device.id,
+                                    point = %point.name,
+                                    registers = %HexWords(point.registers),
+                                    raw = point.raw,
+                                    value = point.value,
+                                    "point decoded"
+                                );
+                                let value = point.value;
                                 let point_id = PointId {
                                     device: device.id.clone(),
-                                    point,
+                                    point: point.name,
                                 };
                                 // One NaN would turn the whole window's mean
                                 // into NaN, which serializes as `"v": null`.
