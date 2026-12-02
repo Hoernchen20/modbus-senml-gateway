@@ -18,7 +18,7 @@ respawn_max="${respawn_max:-0}"
 
 command="$GATEWAY_BIN"
 command_args="$GATEWAY_CONFIG"
-# Unprivileged by default (security review finding 8). The group gives
+# Unprivileged by default. The group gives
 # access to serial devices for RTU connections.
 command_user="${GATEWAY_USER:-modbus-gw:dialout}"
 
