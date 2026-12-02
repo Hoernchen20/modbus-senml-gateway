@@ -12,7 +12,7 @@ use modbus_senml_gateway::config::schema::{
 };
 use modbus_senml_gateway::modbus::poller::run_connection;
 use modbus_senml_gateway::status::{StatusEvent, StatusReporter, STATUS_CHANNEL_CAPACITY};
-use modbus_senml_gateway::types::PollerMsg;
+use modbus_senml_gateway::types::{PollerMsg, TextReading};
 use tokio::sync::mpsc;
 
 fn connection(server: &MockTcpServer, devices: Vec<DeviceConfig>) -> ConnectionConfig {
@@ -130,7 +130,7 @@ async fn modbus_exception_skips_only_that_device_and_keeps_connection() {
         .into_iter()
         .filter_map(|m| match m {
             PollerMsg::Reading(r) => Some(r),
-            PollerMsg::DeviceOk { .. } => None,
+            PollerMsg::Text(_) | PollerMsg::DeviceOk { .. } => None,
         })
         .collect();
 
@@ -169,8 +169,9 @@ async fn non_finite_values_are_dropped_but_device_stays_ok() {
         data_type,
         scale: 1.0,
         absolute: false,
-        unit: "V".to_string(),
+        unit: Some("V".to_string()),
         decimals: None,
+        length: None,
     };
     let meter = DeviceConfig {
         id: "meter1".to_string(),
@@ -208,6 +209,72 @@ async fn non_finite_values_are_dropped_but_device_stays_ok() {
     assert!(events.contains(&device_ok("meter1")), "{events:?}");
 
     poller.abort();
+}
+
+#[tokio::test]
+async fn string_point_is_read_as_text() {
+    // The mock answers unit*1000 + address: 16706 = 0x4142 = "AB" and
+    // 16707 = 0x4143 = "AC".
+    assert_eq!(register_value(16, 0x03, 706), 0x4142);
+    let firmware = PointConfig {
+        name: "firmware".to_string(),
+        offset: 0,
+        data_type: DataType::String,
+        scale: 1.0,
+        absolute: false,
+        unit: None,
+        decimals: None,
+        length: Some(2),
+    };
+    let device = DeviceConfig {
+        id: "meter1".to_string(),
+        unit_id: 16,
+        blocks: vec![BlockConfig {
+            function: Function::Holding,
+            start: 706,
+            count: 2,
+            word_order: WordOrder::BigEndian,
+            points: vec![firmware],
+        }],
+    };
+    let server = MockTcpServer::start().await;
+    let (tx, mut rx) = mpsc::channel(64);
+    let (status, _status_rx) = status_channel();
+    let poller = tokio::spawn(run_connection(
+        connection(&server, vec![device]),
+        tx,
+        status,
+    ));
+
+    let msgs = collect_msgs_for(&mut rx, Duration::from_millis(500)).await;
+    let texts: Vec<_> = msgs
+        .iter()
+        .filter_map(|m| match m {
+            PollerMsg::Text(t) => Some(t.clone()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        texts,
+        vec![TextReading {
+            point_id: key_id("meter1", "firmware"),
+            value: "ABAC".to_string(),
+        }],
+        "{msgs:?}"
+    );
+    assert!(
+        msgs.iter().all(|m| !matches!(m, PollerMsg::Reading(_))),
+        "no number reading for a string point: {msgs:?}"
+    );
+
+    poller.abort();
+}
+
+fn key_id(device: &str, point: &str) -> modbus_senml_gateway::types::PointId {
+    modbus_senml_gateway::types::PointId {
+        device: device.to_string(),
+        point: point.to_string(),
+    }
 }
 
 #[tokio::test]

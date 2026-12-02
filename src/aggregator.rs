@@ -5,8 +5,10 @@ use tokio::sync::mpsc;
 use tokio::time;
 use tracing::warn;
 
-use crate::config::schema::Config;
-use crate::types::{AggregatedBatch, AggregatedPoint, PointId, PollerMsg, Reading};
+use crate::config::schema::{Config, DataType};
+use crate::types::{
+    AggregatedBatch, AggregatedPoint, AggregatedText, PointId, PollerMsg, Reading, TextReading,
+};
 
 #[derive(Debug, Clone)]
 pub struct PointAgg {
@@ -43,6 +45,9 @@ impl PointAgg {
 #[derive(Debug, Clone, Default)]
 pub struct WindowState {
     pub points: HashMap<PointId, PointAgg>,
+    /// `string` points: the latest value read in the current window, if any.
+    /// Strings aren't averaged.
+    pub texts: HashMap<PointId, Option<String>>,
     /// Every configured device, `true` once it had a clean read (a
     /// `PollerMsg::DeviceOk`) in the current window.
     pub online: HashMap<String, bool>,
@@ -54,20 +59,27 @@ pub struct WindowState {
 /// can't be read at all still gets an `online = false` pack.
 pub fn init_from_config(config: &Config) -> WindowState {
     let mut agg = HashMap::new();
+    let mut texts = HashMap::new();
     let mut online = HashMap::new();
     for conn in &config.connections {
         for device in &conn.devices {
             online.insert(device.id.clone(), false);
             for block in &device.blocks {
                 for point in &block.points {
+                    let point_id = PointId {
+                        device: device.id.clone(),
+                        point: point.name.clone(),
+                    };
+                    if point.data_type == DataType::String {
+                        texts.insert(point_id, None);
+                        continue;
+                    }
                     agg.insert(
-                        PointId {
-                            device: device.id.clone(),
-                            point: point.name.clone(),
-                        },
+                        point_id,
                         PointAgg {
                             decimals: point.decimals,
-                            ..PointAgg::new(point.unit.clone())
+                            // Validation requires a unit for number points.
+                            ..PointAgg::new(point.unit.clone().unwrap_or_default())
                         },
                     );
                 }
@@ -76,6 +88,7 @@ pub fn init_from_config(config: &Config) -> WindowState {
     }
     WindowState {
         points: agg,
+        texts,
         online,
     }
 }
@@ -106,6 +119,7 @@ pub async fn run_aggregator(
             maybe_reading = rx.recv() => {
                 match maybe_reading {
                     Some(PollerMsg::Reading(reading)) => record(&mut state.points, reading),
+                    Some(PollerMsg::Text(reading)) => record_text(&mut state.texts, reading),
                     Some(PollerMsg::DeviceOk { device_id }) => {
                         if let Some(online) = state.online.get_mut(&device_id) {
                             *online = true;
@@ -119,7 +133,7 @@ pub async fn run_aggregator(
                 for batch in flush(&mut state, window_start_unix, window_end_unix) {
                     // Not a confirmed failure yet: the poller may not have
                     // reached this device before the first boundary.
-                    if first_window && !batch.online && batch.points.is_empty() {
+                    if first_window && !batch.online && batch.points.is_empty() && batch.texts.is_empty() {
                         continue;
                     }
                     if publish_tx.send(batch).await.is_err() {
@@ -159,6 +173,13 @@ fn record(agg: &mut HashMap<PointId, PointAgg>, reading: Reading) {
     }
 }
 
+/// Keeps only the latest value; an unknown point is ignored like in `record`.
+fn record_text(texts: &mut HashMap<PointId, Option<String>>, reading: TextReading) {
+    if let Some(latest) = texts.get_mut(&reading.point_id) {
+        *latest = Some(reading.value);
+    }
+}
+
 /// Drains every point's accumulator into per-device batches and resets them
 /// for the next window. A point with `count == 0` is dropped (logged), never
 /// fabricated as zero/repeated. Every configured device gets a batch, with
@@ -187,6 +208,22 @@ fn flush(state: &mut WindowState, window_start: u64, window_end: u64) -> Vec<Agg
         point_agg.reset();
     }
 
+    let mut texts_by_device: HashMap<String, Vec<AggregatedText>> = HashMap::new();
+    for (point_id, latest) in state.texts.iter_mut() {
+        match latest.take() {
+            Some(value) => texts_by_device
+                .entry(point_id.device.clone())
+                .or_default()
+                .push(AggregatedText {
+                    name: point_id.point.clone(),
+                    value,
+                }),
+            None => {
+                warn!(device = %point_id.device, point = %point_id.point, "no samples in window, dropping point")
+            }
+        }
+    }
+
     state
         .online
         .iter_mut()
@@ -196,6 +233,7 @@ fn flush(state: &mut WindowState, window_start: u64, window_end: u64) -> Vec<Agg
             window_end,
             online: std::mem::take(online),
             points: by_device.remove(device_id).unwrap_or_default(),
+            texts: texts_by_device.remove(device_id).unwrap_or_default(),
         })
         .collect()
 }
@@ -232,7 +270,11 @@ mod tests {
     fn state<const N: usize>(points: [(PointId, PointAgg); N]) -> WindowState {
         let points = HashMap::from(points);
         let online = points.keys().map(|id| (id.device.clone(), false)).collect();
-        WindowState { points, online }
+        WindowState {
+            points,
+            texts: HashMap::new(),
+            online,
+        }
     }
 
     fn device_ok(device: &str) -> PollerMsg {
@@ -600,5 +642,35 @@ mod tests {
             .await
             .expect("aggregator should exit promptly once the reading channel closes")
             .unwrap();
+    }
+
+    fn text(device: &str, point: &str, value: &str) -> TextReading {
+        TextReading {
+            point_id: point_id(device, point),
+            value: value.to_string(),
+        }
+    }
+
+    #[test]
+    fn string_point_publishes_latest_value_and_resets() {
+        let mut agg = state([(point_id("d1", "p1"), PointAgg::new("V".to_string()))]);
+        agg.texts.insert(point_id("d1", "fw"), None);
+        record_text(&mut agg.texts, text("d1", "fw", "1.0"));
+        record_text(&mut agg.texts, text("d1", "fw", "1.1"));
+        record_text(&mut agg.texts, text("d1", "unknown", "x"));
+
+        let batches = flush(&mut agg, 0, 60);
+        assert_eq!(
+            batches[0].texts,
+            vec![AggregatedText {
+                name: "fw".to_string(),
+                value: "1.1".to_string(),
+            }]
+        );
+        assert!(!agg.texts.contains_key(&point_id("d1", "unknown")));
+
+        // Nothing read in the next window: dropped, not repeated.
+        let batches = flush(&mut agg, 60, 120);
+        assert!(batches[0].texts.is_empty());
     }
 }

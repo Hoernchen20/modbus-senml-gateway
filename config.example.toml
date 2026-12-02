@@ -246,7 +246,8 @@ reconnect_backoff_max_secs = 30
 
       # Position of the value inside the block, counted in registers from
       # "start" (0 = the register at "start").
-      # Required. offset + width of data_type must be <= count (checked).
+      # Required. offset + width of data_type (for "string": length) must
+      # be <= count (checked).
       # Points in one block must not overlap (checked).
       offset = 0
 
@@ -256,12 +257,16 @@ reconnect_backoff_max_secs = 30
       #   "u32" = unsigned 32 bit (2 registers)
       #   "i32" = signed 32 bit   (2 registers)
       #   "f32" = IEEE-754 float  (2 registers)
+      #   "string" = text, e.g. a firmware version or serial number
+      #              ("length" registers, 2 characters each). Published as
+      #              SenML "vs" without averaging: the last value read in
+      #              the window. See the example block further down.
       # Required.
       data_type = "f32"
 
       # Unit, published as SenML "u". Use SenML/UCUM unit names,
       # e.g. "V", "A", "W", "Wh", "kWh", "Cel", "%RH", "Hz".
-      # Required. Any string.
+      # Required for number types. Any string. Not allowed for "string".
       unit = "V"
 
       # Factor applied to the raw value: value = raw * scale.
@@ -284,6 +289,9 @@ reconnect_backoff_max_secs = 30
       # 228.0. Leave unset to publish the mean unrounded.
       # Optional. Default: unset. 0-15 (checked).
       # decimals = 1
+
+      # scale, absolute and decimals apply to number types only; they are
+      # not allowed for "string" (checked).
 
       [[connection.device.block.point]]
       name = "current_l1"
@@ -312,6 +320,24 @@ reconnect_backoff_max_secs = 30
       data_type = "u32"
       scale = 0.001
       unit = "kWh"
+
+    # A text register range, e.g. the firmware version.
+    [[connection.device.block]]
+    function = "holding"
+    start = 9000
+    count = 8
+
+      [[connection.device.block.point]]
+      name = "firmware"
+      offset = 0
+      data_type = "string"
+
+      # Number of registers the text occupies; each holds 2 characters,
+      # high byte first. NUL and space padding is trimmed, text after a NUL
+      # is dropped, and bytes that aren't valid UTF-8 are replaced by U+FFFD.
+      # Required for "string", not allowed for other types (checked).
+      # 1-125, offset + length <= count (checked).
+      length = 8
 
 # ---- Connection 2: Modbus/RTU on an RS-485 bus -----------------------------
 [[connection]]

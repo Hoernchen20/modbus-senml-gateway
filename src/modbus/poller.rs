@@ -10,9 +10,9 @@ use tokio_modbus::{ExceptionCode, Slave};
 use tracing::{debug, info, warn};
 
 use crate::config::schema::{BlockConfig, ConnectionConfig, Function, Parity, Transport};
-use crate::modbus::decode::{decode, HexWords};
+use crate::modbus::decode::{decode, DecodedValue, HexWords};
 use crate::status::{StatusEvent, StatusReporter};
-use crate::types::{PointId, PollerMsg, Reading};
+use crate::types::{PointId, PollerMsg, Reading, TextReading};
 
 /// Exponential reconnect backoff, doubling from `min` up to `max`.
 #[derive(Debug)]
@@ -250,33 +250,51 @@ pub async fn run_connection(
                                 "block read"
                             );
                             for point in decode(block, &words) {
-                                debug!(
-                                    connection = %cfg.id,
-                                    device = %device.id,
-                                    point = %point.name,
-                                    registers = %HexWords(point.registers),
-                                    raw = point.raw,
-                                    value = point.value,
-                                    "point decoded"
-                                );
-                                let value = point.value;
                                 let point_id = PointId {
                                     device: device.id.clone(),
                                     point: point.name,
                                 };
-                                // One NaN would turn the whole window's mean
-                                // into NaN, which serializes as `"v": null`.
-                                if !value.is_finite() {
-                                    if !non_finite.contains(&point_id) {
-                                        warn!(connection = %cfg.id, device = %device.id, point = %point_id.point, %value, "non-finite value, dropping reading until it recovers");
-                                        non_finite.insert(point_id);
+                                let reading = match point.value {
+                                    DecodedValue::Text(text) => {
+                                        debug!(
+                                            connection = %cfg.id,
+                                            device = %device.id,
+                                            point = %point_id.point,
+                                            registers = %HexWords(point.registers),
+                                            text = ?text,
+                                            "point decoded"
+                                        );
+                                        PollerMsg::Text(TextReading {
+                                            point_id,
+                                            value: text,
+                                        })
                                     }
-                                    continue;
-                                }
-                                if non_finite.remove(&point_id) {
-                                    info!(connection = %cfg.id, device = %device.id, point = %point_id.point, "value finite again");
-                                }
-                                let reading = PollerMsg::Reading(Reading { point_id, value });
+                                    DecodedValue::Number { raw, value } => {
+                                        debug!(
+                                            connection = %cfg.id,
+                                            device = %device.id,
+                                            point = %point_id.point,
+                                            registers = %HexWords(point.registers),
+                                            raw,
+                                            value,
+                                            "point decoded"
+                                        );
+                                        // One NaN would turn the whole window's
+                                        // mean into NaN, which serializes as
+                                        // `"v": null`.
+                                        if !value.is_finite() {
+                                            if !non_finite.contains(&point_id) {
+                                                warn!(connection = %cfg.id, device = %device.id, point = %point_id.point, %value, "non-finite value, dropping reading until it recovers");
+                                                non_finite.insert(point_id);
+                                            }
+                                            continue;
+                                        }
+                                        if non_finite.remove(&point_id) {
+                                            info!(connection = %cfg.id, device = %device.id, point = %point_id.point, "value finite again");
+                                        }
+                                        PollerMsg::Reading(Reading { point_id, value })
+                                    }
+                                };
                                 match tx.try_send(reading) {
                                     Ok(()) => {}
                                     Err(mpsc::error::TrySendError::Full(_)) => {

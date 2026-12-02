@@ -112,6 +112,9 @@ For each device, once per window, a SenML pack is published to
   window after startup, a device that wasn't read yet sends nothing.)
 - `n` / `u` / `v` = point name, unit and mean value. Every point has its own
   `u`; there is no `bu`.
+- Points with `data_type = "string"` (e.g. a firmware version) come after
+  the number points as `{ "n": "firmware", "vs": "V1.2.3" }`: no unit, and
+  not averaged. The last value read in the window is sent.
 
 With `mqtt.compression = "gzip"` or `"deflate"` (zlib, RFC 1950) the JSON
 above is compressed before publishing; the default `"none"` sends it as

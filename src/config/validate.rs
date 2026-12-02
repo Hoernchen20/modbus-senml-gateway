@@ -4,7 +4,7 @@ use rustls::pki_types::pem::PemObject;
 use rustls::pki_types::CertificateDer;
 use thiserror::Error;
 
-use super::schema::{Config, Transport};
+use super::schema::{Config, DataType, PointConfig, Transport};
 
 /// Upper bounds keep `Instant::now() + duration` far from overflowing and
 /// catch obvious unit mistakes (ms vs. s).
@@ -47,6 +47,13 @@ pub enum ValidationError {
         device: String,
         point: String,
         scale: f64,
+    },
+
+    #[error("device '{device}' point '{point}': {reason}")]
+    InvalidPointSetting {
+        device: String,
+        point: String,
+        reason: &'static str,
     },
 
     #[error("{0} must not be empty")]
@@ -364,6 +371,13 @@ pub fn validate(config: &Config) -> Result<(), ValidationError> {
                         scale: point.scale,
                     });
                 }
+                if let Some(reason) = check_type_settings(point) {
+                    return Err(ValidationError::InvalidPointSetting {
+                        device: device.id.clone(),
+                        point: point.name.clone(),
+                        reason,
+                    });
+                }
                 if let Some(decimals) = point.decimals {
                     check_range(
                         format!("device '{}' point '{}': decimals", device.id, point.name),
@@ -434,7 +448,7 @@ pub fn validate(config: &Config) -> Result<(), ValidationError> {
 
                 let mut spans: Vec<(u16, u16, &str)> = Vec::with_capacity(block.points.len());
                 for point in &block.points {
-                    let width = point.data_type.word_count();
+                    let width = point.word_count();
                     let point_end = point.offset as u32 + width as u32;
                     if point_end > block.count as u32 {
                         return Err(ValidationError::PointOutOfBounds {
@@ -493,6 +507,31 @@ pub fn read_ca_cert(path: &str) -> Result<Vec<u8>, ValidationError> {
     Ok(bytes)
 }
 
+/// Which settings a point needs or may have depends on its `data_type`:
+/// a `string` is published as-is, so it has a `length` but nothing that
+/// only applies to numbers.
+fn check_type_settings(point: &PointConfig) -> Option<&'static str> {
+    if point.data_type == DataType::String {
+        match point.length {
+            None => Some("data_type \"string\" requires length (number of registers)"),
+            Some(0) => Some("length must be at least 1"),
+            _ if point.unit.is_some() => Some("unit is not allowed for data_type \"string\""),
+            _ if point.scale != 1.0 => Some("scale is not allowed for data_type \"string\""),
+            _ if point.absolute => Some("absolute is not allowed for data_type \"string\""),
+            _ if point.decimals.is_some() => {
+                Some("decimals is not allowed for data_type \"string\"")
+            }
+            _ => None,
+        }
+    } else if point.length.is_some() {
+        Some("length is only allowed for data_type \"string\"")
+    } else if point.unit.is_none() {
+        Some("unit is required")
+    } else {
+        None
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::super::schema::{
@@ -508,8 +547,9 @@ mod tests {
             data_type,
             scale: 1.0,
             absolute: false,
-            unit: "V".to_string(),
+            unit: Some("V".to_string()),
             decimals: None,
+            length: None,
         }
     }
 
@@ -694,6 +734,96 @@ mod tests {
                 "scale = {scale}"
             );
         }
+    }
+
+    fn string_point(name: &str, offset: u16, length: u16) -> PointConfig {
+        PointConfig {
+            unit: None,
+            length: Some(length),
+            ..point(name, offset, DataType::String)
+        }
+    }
+
+    fn point_setting_error(config: &Config) -> Option<&'static str> {
+        match validate(config) {
+            Err(ValidationError::InvalidPointSetting { reason, .. }) => Some(reason),
+            Ok(()) => None,
+            Err(e) => panic!("unexpected error: {e}"),
+        }
+    }
+
+    /// Replaces the first block with one string point of `length` registers.
+    fn with_string_point(p: PointConfig) -> Config {
+        let mut config = valid_config();
+        config.connections[0].devices[0].blocks[0] = block(0, 10, vec![p]);
+        config
+    }
+
+    #[test]
+    fn string_point_with_length_is_valid() {
+        assert!(validate(&with_string_point(string_point("firmware", 0, 8))).is_ok());
+    }
+
+    #[test]
+    fn string_point_requires_a_nonzero_length() {
+        let mut p = string_point("firmware", 0, 8);
+        p.length = None;
+        assert!(point_setting_error(&with_string_point(p))
+            .unwrap()
+            .contains("requires length"));
+        let p = string_point("firmware", 0, 0);
+        assert!(point_setting_error(&with_string_point(p))
+            .unwrap()
+            .contains("at least 1"));
+    }
+
+    #[test]
+    fn string_point_rejects_number_settings() {
+        type Setter = fn(&mut PointConfig);
+        let setters: [(Setter, &str); 4] = [
+            (|p| p.unit = Some("V".to_string()), "unit"),
+            (|p| p.scale = 0.1, "scale"),
+            (|p| p.absolute = true, "absolute"),
+            (|p| p.decimals = Some(1), "decimals"),
+        ];
+        for (set, field) in setters {
+            let mut p = string_point("firmware", 0, 8);
+            set(&mut p);
+            let reason = point_setting_error(&with_string_point(p)).expect(field);
+            assert!(reason.starts_with(field), "{field}: {reason}");
+        }
+    }
+
+    #[test]
+    fn number_point_requires_unit_and_rejects_length() {
+        let mut config = valid_config();
+        config.connections[0].devices[0].blocks[0].points[0].unit = None;
+        assert_eq!(point_setting_error(&config), Some("unit is required"));
+
+        let mut config = valid_config();
+        config.connections[0].devices[0].blocks[0].points[0].length = Some(2);
+        assert!(point_setting_error(&config)
+            .unwrap()
+            .starts_with("length is only allowed"));
+    }
+
+    #[test]
+    fn string_length_counts_for_bounds_and_overlap() {
+        let mut config = with_string_point(string_point("firmware", 4, 7));
+        assert!(matches!(
+            validate(&config),
+            Err(ValidationError::PointOutOfBounds { width: 7, .. })
+        ));
+
+        config.connections[0].devices[0].blocks[0] = block(
+            0,
+            10,
+            vec![string_point("firmware", 0, 4), point("v", 3, DataType::U16)],
+        );
+        assert!(matches!(
+            validate(&config),
+            Err(ValidationError::OverlappingPoints { .. })
+        ));
     }
 
     #[test]

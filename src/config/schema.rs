@@ -188,11 +188,29 @@ pub struct PointConfig {
     pub scale: f64,
     #[serde(default)]
     pub absolute: bool,
-    pub unit: String,
+    /// SenML unit. Required for number types, not allowed for `string`
+    /// (checked by validation).
+    #[serde(default)]
+    pub unit: Option<String>,
     /// Decimal places the window mean is rounded to before publishing.
     /// `None` publishes the mean unrounded.
     #[serde(default)]
     pub decimals: Option<u8>,
+    /// Number of registers of a `string` point. Required for `string`, not
+    /// allowed for other types (checked by validation).
+    #[serde(default)]
+    pub length: Option<u16>,
+}
+
+impl PointConfig {
+    /// Number of 16-bit registers this point occupies. A `string` point
+    /// without a `length` (rejected by validation) counts as 0.
+    pub fn word_count(&self) -> u16 {
+        match self.data_type {
+            DataType::String => self.length.unwrap_or(0),
+            other => other.word_count(),
+        }
+    }
 }
 
 fn default_scale() -> f64 {
@@ -207,14 +225,19 @@ pub enum DataType {
     U32,
     I32,
     F32,
+    /// ASCII/UTF-8 text, two bytes per register, high byte first. Its
+    /// length comes from `PointConfig::length`.
+    String,
 }
 
 impl DataType {
-    /// Number of 16-bit registers this type occupies.
+    /// Number of 16-bit registers this type occupies; for `String` see
+    /// `PointConfig::word_count`.
     pub fn word_count(self) -> u16 {
         match self {
             DataType::U16 | DataType::I16 => 1,
             DataType::U32 | DataType::I32 | DataType::F32 => 2,
+            DataType::String => 0,
         }
     }
 }
