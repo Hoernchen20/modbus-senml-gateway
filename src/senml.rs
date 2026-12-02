@@ -19,6 +19,8 @@ struct SenmlRecord {
     v: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     vb: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    vs: Option<String>,
 }
 
 /// One SenML pack per device (§8). `base_name_prefix` comes from
@@ -28,6 +30,8 @@ struct SenmlRecord {
 /// and `bt`, so a device with no samples still gets a valid pack. There is
 /// no `bu`: a record without `u` inherits `bu` (RFC 8428 §4.3), which would
 /// give the boolean a unit, and every point carries its own `u` anyway.
+/// `string` points follow the number points as `{"n": ..., "vs": ...}`
+/// records without a unit.
 pub fn encode_senml(batch: &AggregatedBatch, base_name_prefix: &str) -> Vec<u8> {
     let status = SenmlRecord {
         base_name: Some(format!("{base_name_prefix}{}:", batch.device_id)),
@@ -36,6 +40,7 @@ pub fn encode_senml(batch: &AggregatedBatch, base_name_prefix: &str) -> Vec<u8> 
         u: None,
         v: None,
         vb: Some(batch.online),
+        vs: None,
     };
     let points = batch.points.iter().map(|p| SenmlRecord {
         base_name: None,
@@ -44,8 +49,18 @@ pub fn encode_senml(batch: &AggregatedBatch, base_name_prefix: &str) -> Vec<u8> 
         u: Some(p.unit.clone()),
         v: Some(p.mean),
         vb: None,
+        vs: None,
     });
-    let records: Vec<SenmlRecord> = std::iter::once(status).chain(points).collect();
+    let texts = batch.texts.iter().map(|t| SenmlRecord {
+        base_name: None,
+        base_time: None,
+        n: t.name.clone(),
+        u: None,
+        v: None,
+        vb: None,
+        vs: Some(t.value.clone()),
+    });
+    let records: Vec<SenmlRecord> = std::iter::once(status).chain(points).chain(texts).collect();
 
     serde_json::to_vec(&records).expect("SenML records always serialize")
 }
@@ -53,7 +68,7 @@ pub fn encode_senml(batch: &AggregatedBatch, base_name_prefix: &str) -> Vec<u8> 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::types::AggregatedPoint;
+    use crate::types::{AggregatedPoint, AggregatedText};
 
     fn point(name: &str, unit: &str, mean: f64) -> AggregatedPoint {
         AggregatedPoint {
@@ -70,6 +85,7 @@ mod tests {
             window_end: 1758447180,
             online: true,
             points,
+            texts: vec![],
         }
     }
 
@@ -146,6 +162,23 @@ mod tests {
                 "n": "online",
                 "vb": false,
             }])
+        );
+    }
+
+    #[test]
+    fn string_points_follow_numbers_as_vs_records_without_unit() {
+        let b = AggregatedBatch {
+            texts: vec![AggregatedText {
+                name: "firmware".to_string(),
+                value: "V1.2.3".to_string(),
+            }],
+            ..batch(vec![point("voltage_l1", "V", 231.4)])
+        };
+        let json = parse(&encode_senml(&b, "urn:dev:gw:"));
+        assert_eq!(json[1]["n"], "voltage_l1");
+        assert_eq!(
+            json[2],
+            serde_json::json!({ "n": "firmware", "vs": "V1.2.3" })
         );
     }
 }

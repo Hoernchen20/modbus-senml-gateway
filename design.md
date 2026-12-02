@@ -205,10 +205,15 @@ Additional validation after parsing (not expressible via serde alone):
 |---|---|---|---|
 | `name` | string | required | |
 | `offset` | u16 | required | word offset within the block |
-| `data_type` | `"u16"` \| `"i16"` \| `"u32"` \| `"i32"` \| `"f32"` | required | |
-| `scale` | f64 | `1.0` | `raw * scale` |
-| `absolute` | bool | `false` | `.abs()` applied *after* scaling — for points where only magnitude is meaningful (e.g. a CT clamp that can be wired backwards) |
-| `unit` | string | required | UCUM-style string (`Cel`, `%RH`, `W`, `kWh`) → SenML `u` |
+| `data_type` | `"u16"` \| `"i16"` \| `"u32"` \| `"i32"` \| `"f32"` \| `"string"` | required | |
+| `scale` | f64 | `1.0` | `raw * scale`; not for `string` |
+| `absolute` | bool | `false` | `.abs()` applied *after* scaling — for points where only magnitude is meaningful (e.g. a CT clamp that can be wired backwards); not for `string` |
+| `unit` | string | required for numbers | UCUM-style string (`Cel`, `%RH`, `W`, `kWh`) → SenML `u`; not allowed for `string` |
+| `length` | u16 | required for `string` | registers, 2 bytes each, high byte first; only for `string` |
+
+A `string` point is not averaged: the last value read in the window is
+published as a SenML `vs` record without `u`. NUL and whitespace padding is
+trimmed, text after a NUL terminator dropped.
 
 ### 4.6 Full example
 

@@ -35,8 +35,9 @@ pub fn block(function: Function, start: u16, point: &str) -> BlockConfig {
             data_type: DataType::U16,
             scale: 1.0,
             absolute: false,
-            unit: "V".to_string(),
+            unit: Some("V".to_string()),
             decimals: None,
+            length: None,
         }],
     }
 }
@@ -60,7 +61,7 @@ pub async fn collect_for(rx: &mut mpsc::Receiver<PollerMsg>, duration: Duration)
         .into_iter()
         .filter_map(|msg| match msg {
             PollerMsg::Reading(r) => Some(r),
-            PollerMsg::DeviceOk { .. } => None,
+            PollerMsg::Text(_) | PollerMsg::DeviceOk { .. } => None,
         })
         .collect()
 }
@@ -86,7 +87,7 @@ pub async fn next_reading(
     loop {
         match tokio::time::timeout_at(deadline, rx.recv()).await {
             Ok(Some(PollerMsg::Reading(r))) => return Some(r),
-            Ok(Some(PollerMsg::DeviceOk { .. })) => continue,
+            Ok(Some(PollerMsg::Text(_) | PollerMsg::DeviceOk { .. })) => continue,
             Ok(None) | Err(_) => return None,
         }
     }

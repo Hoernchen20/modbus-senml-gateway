@@ -69,6 +69,7 @@ fn batch(device: &str, mean: f64) -> AggregatedBatch {
                 mean: 4.82,
             },
         ],
+        texts: vec![],
     }
 }
 
