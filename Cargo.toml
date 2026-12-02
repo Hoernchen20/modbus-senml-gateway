@@ -4,6 +4,7 @@ version = "0.2.1"
 edition = "2021"
 
 [dependencies]
+flate2 = "1.1.11"
 rumqttc = { version = "0.25.1", default-features = false, features = ["use-rustls-no-provider"] }
 # Direct dep only to select the ring crypto provider for rumqttc's rustls
 # (its default pulls in aws-lc-rs, a heavy C/cmake build for musl targets).

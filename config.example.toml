@@ -132,6 +132,16 @@ keep_alive_secs = 30
 # gateway id, e.g. "telemetry/gw-router1/{device}" (see deploy/README.md).
 topic_template = "telemetry/{device}"
 
+# Compression of the SenML JSON telemetry payload.
+#   "none"    = plain JSON
+#   "gzip"    = gzip (RFC 1952)
+#   "deflate" = zlib-wrapped DEFLATE (RFC 1950), like HTTP Content-Encoding:
+#               deflate; decode with e.g. Python's zlib.decompress()
+# The online/offline status messages are never compressed. Consumers must
+# know which setting is used; the MQTT message does not say.
+# Optional. Default: "none".
+compression = "none"
+
 # =============================================================================
 # Connections
 # =============================================================================

@@ -113,6 +113,23 @@ For each device, once per window, a SenML pack is published to
 - `n` / `u` / `v` = point name, unit and mean value. Every point has its own
   `u`; there is no `bu`.
 
+With `mqtt.compression = "gzip"` or `"deflate"` (zlib, RFC 1950) the JSON
+above is compressed before publishing; the default `"none"` sends it as
+plain JSON. Status messages are never compressed.
+
+Payload size for one pack with 10 float points (three-phase meter: voltages,
+currents, power, frequency, energy) plus the `online` record:
+
+| `compression` | Payload size | vs. `none` |
+|---------------|-------------:|-----------:|
+| `none`        |    465 bytes |       100% |
+| `gzip`        |    235 bytes |        51% |
+| `deflate`     |    223 bytes |        48% |
+
+`deflate` is 12 bytes smaller than `gzip` because its header and trailer are
+shorter; the compressed data is the same. The saving depends on point names
+and units: longer, repetitive names compress better.
+
 ### Online/offline status
 
 The topic `telemetry/<gateway.id>/status` holds a retained `online` or

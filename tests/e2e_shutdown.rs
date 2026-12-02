@@ -12,7 +12,7 @@ use common::device;
 use common::mqtt::{generate_certs, start_broker, Observer, TestCerts, PASSWORD, USERNAME};
 use common::{register_value, MockTcpServer};
 use modbus_senml_gateway::config::schema::{
-    Config, ConnectionConfig, GatewayConfig, MqttConfig, Transport,
+    Compression, Config, ConnectionConfig, GatewayConfig, MqttConfig, Transport,
 };
 use modbus_senml_gateway::{run, RunError, SHUTDOWN_GRACE};
 use serde_json::Value;
@@ -61,6 +61,7 @@ fn config(server: &MockTcpServer, certs: &TestCerts, broker_port: u16, status: &
             qos: 1,
             keep_alive_secs: 30,
             topic_template: "telemetry/{device}".to_string(),
+            compression: Compression::None,
             ca_cert_pem: std::fs::read(&certs.ca_path).unwrap(),
         },
         connections: vec![ConnectionConfig {
