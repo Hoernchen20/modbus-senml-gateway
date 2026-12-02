@@ -53,7 +53,7 @@ pub fn qos(value: u8) -> Result<QoS, MqttSetupError> {
 }
 
 /// `MqttOptions` with the credentials kept out of `Debug`: rumqttc's own
-/// `Debug` prints the password in plain text (security review finding 10),
+/// `Debug` prints the password in plain text, which could leak into logs,
 /// so the options only ever travel inside this wrapper. rumqttc still keeps
 /// an ordinary `String` copy of the password for reconnects; it is not
 /// wiped from memory.
