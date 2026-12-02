@@ -1,7 +1,7 @@
 use std::process::ExitCode;
 
 use modbus_senml_gateway::config;
-use modbus_senml_gateway::syslog::SyslogLayer;
+use modbus_senml_gateway::syslog::{log_filter, SyslogLayer};
 use tokio::signal::unix::{signal, SignalKind};
 use tracing::error;
 use tracing::level_filters::LevelFilter;
@@ -33,7 +33,7 @@ async fn main() -> ExitCode {
         .parse()
         .expect("log_level is checked by config validation");
     tracing_subscriber::registry()
-        .with(SyslogLayer::new(config.gateway.id.clone()).with_filter(level))
+        .with(SyslogLayer::new(config.gateway.id.clone()).with_filter(log_filter(level)))
         .init();
 
     // Registered before `run` starts anything, so an early SIGTERM isn't

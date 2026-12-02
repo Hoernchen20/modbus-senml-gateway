@@ -9,8 +9,10 @@ use time::format_description::FormatItem;
 use time::macros::format_description;
 use time::OffsetDateTime;
 use tracing::field::{Field, Visit};
+use tracing::level_filters::LevelFilter;
 use tracing::span::{Attributes, Id, Record};
 use tracing::{Event, Level, Subscriber};
+use tracing_subscriber::filter::Targets;
 use tracing_subscriber::fmt::MakeWriter;
 use tracing_subscriber::layer::{Context, Layer};
 use tracing_subscriber::registry::LookupSpan;
@@ -26,6 +28,24 @@ const RETRY_MAX: Duration = Duration::from_secs(30);
 /// `Mmm dd hh:mm:ss`, day space-padded as RFC 3164 requires.
 const TIMESTAMP: &[FormatItem<'static>] =
     format_description!("[month repr:short] [day padding:space] [hour]:[minute]:[second]");
+
+/// Log target prefix of the gateway's own code (crate name of lib and bin).
+const OWN_TARGET: &str = "modbus_senml_gateway";
+
+/// Filter for `gateway.log_level`. The level applies to the gateway's own
+/// logs. Libraries (tokio-modbus, rumqttc, rustls, ...) are capped at
+/// `info` so `debug` shows the gateway's readouts without the libraries'
+/// per-request and per-packet chatter; only `trace` lets those through too.
+pub fn log_filter(level: LevelFilter) -> Targets {
+    let libraries = if level == LevelFilter::TRACE {
+        LevelFilter::TRACE
+    } else {
+        level.min(LevelFilter::INFO)
+    };
+    Targets::new()
+        .with_target(OWN_TARGET, level)
+        .with_default(libraries)
+}
 
 /// §11.1 severity mapping.
 pub fn severity(level: &Level) -> u8 {
@@ -262,6 +282,49 @@ impl Visit for FieldVisitor<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn enabled(filter: &Targets, target: &str, level: Level) -> bool {
+        filter.would_enable(target, &level)
+    }
+
+    #[test]
+    fn debug_shows_own_debug_but_only_library_info() {
+        let f = log_filter(LevelFilter::DEBUG);
+        assert!(enabled(
+            &f,
+            "modbus_senml_gateway::modbus::poller",
+            Level::DEBUG
+        ));
+        assert!(!enabled(
+            &f,
+            "modbus_senml_gateway::modbus::poller",
+            Level::TRACE
+        ));
+        assert!(!enabled(&f, "tokio_modbus::service::tcp", Level::DEBUG));
+        assert!(!enabled(&f, "rumqttc::state", Level::DEBUG));
+        assert!(enabled(&f, "rumqttc::state", Level::INFO));
+    }
+
+    #[test]
+    fn trace_shows_library_logs_too() {
+        let f = log_filter(LevelFilter::TRACE);
+        assert!(enabled(&f, "modbus_senml_gateway", Level::TRACE));
+        assert!(enabled(&f, "tokio_modbus::service::tcp", Level::DEBUG));
+        assert!(enabled(&f, "rumqttc::state", Level::TRACE));
+    }
+
+    #[test]
+    fn quieter_levels_apply_to_libraries_as_well() {
+        let f = log_filter(LevelFilter::WARN);
+        assert!(enabled(&f, "modbus_senml_gateway", Level::WARN));
+        assert!(!enabled(&f, "modbus_senml_gateway", Level::INFO));
+        assert!(!enabled(&f, "rumqttc::state", Level::INFO));
+        assert!(enabled(&f, "rumqttc::state", Level::WARN));
+
+        let off = log_filter(LevelFilter::OFF);
+        assert!(!enabled(&off, "modbus_senml_gateway", Level::ERROR));
+        assert!(!enabled(&off, "rumqttc", Level::ERROR));
+    }
     use std::sync::Arc;
     use time::macros::datetime;
     use tracing_subscriber::layer::SubscriberExt;

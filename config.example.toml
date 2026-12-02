@@ -46,6 +46,13 @@ aggregation_window_secs = 60
 base_name_prefix = "urn:dev:gw-router1:"
 
 # Minimum level of messages sent to syslog.
+#   "info"  = normal operation: connects, disconnects, problems
+#   "debug" = additionally every Modbus readout: each block's registers in
+#             hex and each point's registers, decoded value and final value
+#             (after scale). Use it to check offsets, data types and scale.
+#   "trace" = additionally the internal logs of the libraries: every Modbus
+#             request, MQTT packet handling, TLS and network I/O. Very noisy.
+# Below "trace", library logs are capped at "info".
 # Required. One of: "off", "error", "warn", "info", "debug", "trace"
 # (checked, case-insensitive).
 log_level = "info"
