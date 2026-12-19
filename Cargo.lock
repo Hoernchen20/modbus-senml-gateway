@@ -1312,7 +1312,7 @@ dependencies = [
 
 [[package]]
 name = "modbus-senml-gateway"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "flate2",
  "nix 0.32.0",
