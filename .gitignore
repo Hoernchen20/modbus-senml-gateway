@@ -2,3 +2,6 @@
 /dev/pki/
 /dev/.env
 /dist
+# Dependency-Track export and generated VEX (dev/vex.sh)
+/bom.json
+/vex.json
